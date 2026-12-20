@@ -232,8 +232,8 @@ class Facts:
     locations: tuple[LocationState, ...]
         # HOLDS(entry) / BEING_WRITTEN / OTHER / MISSING:
         # from the manifest when planning, from every file's stat when executing
-    local_match: bool | None           # local= copies match the entry
-    unsafe: tuple[str, ...]            # files a restore would replace without a copy
+        # The restore rule (`restore.blocked`, and `--force`) and the `local=` copies check
+        # (`restore.local_intact`) are applied by the restoration step, not by the decision.
     claim: ClaimHolder | None
     modifies: ModifiesState | None     # current file states against the records
     last: ComponentMap | None          # last run of this assignment, for the reason
