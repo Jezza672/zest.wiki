@@ -5,7 +5,7 @@ This is how Zest is built. What Zest does is in [Zestfiles.md](https://github.co
 1. **A task runs the same way everywhere.** One job runtime runs every task and source, from plain data plus pickled values, and leaves its outputs, result, log and cache entry on the filesystem. Local runs and farm jobs differ only in how the runtime is reached and how it reports back.
 2. **The invoker decides; workers run task code.** The `zest` process resolves parameters, builds the graph, computes keys, looks entries up, restores and schedules. Task and source bodies never run in it. It runs only the small callables that resolution needs.
 3. **The cache is correct on its own.** Everything under `.zest/` is published by an atomic rename or exclusive create, so a reader sees all of a record or none of it, and anything incomplete counts as a miss. A result is stored only if what it read stayed the same while it ran. Concurrent invocations, farm jobs and eviction can cost a rerun, but can't produce a wrong result.
-4. **Plain data at the core.** The graph, planning and hashing take and return ids, strings, bytes and numbers, never Python objects from Zestfiles, so they can move to a faster language later.
+4. **Typed values at the core.** The graph, planning and hashing take and return immutable values (ids, strings, bytes, numbers, enums, and named tuples of these), never Python objects from Zestfiles, so they can move to a faster language later.
 5. **Each command pays only for what it uses.** Listing, `--help` and tab completion load Zestfiles and nothing more: no hashing, cache, sources or worker processes. `--where` evaluates only the sources that a requested task sweeps one of its own parameters over, and only when the command line leaves those values open.
 6. **Platform differences sit behind small adapters:** cloning files, atomic publishing, starting and stopping process trees, terminals and pseudo-terminals. Linux comes first, then macOS, then Windows.
 
@@ -28,19 +28,31 @@ Dependencies point down only; `core` and `state` don't depend on each other. Eac
 
 ```
  surfaces   cli · console · completion · pytest_plugin
- session    one invocation: wires the layers below together
+ session    one invocation: runs the lifecycle, one step at a time
  exec       scheduler · resources · executors · job runtime
  frontend   loader · declarations · values · settings           Python objects live here
- core       IR · expansion · checks · decide · keys             plain data in, plain data out
+ core       IR · graph · expansion · checks · decide · keys     typed values in and out, no Zestfile objects
  state      hashing · file index · manifests · cache · history · claims    paths and bytes
 ```
 
-- **frontend** turns Zestfiles into a plain-data description of tasks (the IR), and answers callbacks that need Python: converting a value, calling an `each(lambda ...)`, evaluating `@uses` amounts.
+- **frontend** turns Zestfiles into a description of tasks made of typed values (the IR), and answers callbacks that need Python: converting a value, calling an `each(lambda ...)`, evaluating `@uses` amounts.
 - **core** never sees a Python object from a Zestfile, only task specs, canonical value encodings and digests.
 - **state** owns everything under `.zest/` and the output locations' bookkeeping. It hashes files, and answers in batches the facts the core needs about runs.
 - **exec** moves work to where it runs and results back.
+- **session** runs the lifecycle below, and is the only layer that knows about all the others. How it is divided is under *Inside the session*.
 - The entry points are thin. The `zest` console script reaches `cli`. `zest._worker` and `zest._job` reach the job runtime, which uses the loader, values and `state`, but never the CLI, console, session or scheduler. `zest._tidy` reaches `state` only.
 - `zest/__init__.py` is the public API that Zestfiles import. It holds inert declaration objects and imports nothing heavy; `sh` and the runtime load on first use.
+
+## Inside the session
+Each layer drives the one below it through a small interface, so a reader can follow one layer without reading the others.
+
+- **`Invocation` runs the lifecycle.** Each step is a short method that calls one module and returns what the next step needs: the located project, the loaded Zestfiles, the open state (`.zest/`, the file index, the local executor, and the cleanup of all three), the checked graph, and the results. An object exists only once the step that makes it has run, so later code never checks whether it is there yet.
+- **Graph building** (steps 5–7) expands the requested tasks, evaluates sources on local workers and runs the checks. It also gives the scheduler the *graph growth* interface for fan-outs that are expanded during execution.
+- **The planner** says, for each run, what the cache allows: run it with this work item, it is up to date with this result, or restore it with this job. It gathers facts from `state`, calls the decision function (§5), and builds the result of an up-to-date run with `exec.protocol`. `--plan` and `--why` use it too.
+- **Work items** are built in one place: a run's converted and pickled values, its output locations and its key.
+- **The scheduler** is given three interfaces: the planner; graph growth (`fan_out`, `check_added`, `check_source`); and an event sink (`record`, `finished`, `failed`). It doesn't know about Zestfiles, the cache or the terminal.
+- **Events go to the console**, which turns them into text with `surfaces/reports`: failure chains, rerun commands and the list of runs that didn't run.
+- **Walks over the graph** (what a run waits for, which runs consume a result, the chain from a failure to the requested runs) are functions of the core's graph.
 
 ## Lifecycle of an invocation
 1. **Parse** the command line. Tokens are classified by shape: `--flag`, `key=value`, `prefix.key=value`, `path:task`, `task`, and everything after `--`.
@@ -53,7 +65,7 @@ Dependencies point down only; `core` and `state` don't depend on each other. Eac
 8. **Plan** (`--plan`, `--why`): print and stop. Otherwise **execute**: the scheduler decides each run just before it would start, and restores it, finds it up to date, waits for it, or dispatches it.
 9. **Finish**: write the usage record and the file index; evict if the cache is over its size (§6); close executors; start a tidy-up if one is due; exit 0 on success and non-zero on any failure or usage error.
 
-Steps 1–4 hash no files, evaluate no sources, start no processes, don't import `pickle`, `subprocess`, `ast`, `threading` or `pytest`, and don't open the cache, apart from the commands whose job is to read it (`--what`, `--log`, `--cache`). The one other exception is `--where` for a task that sweeps one of its own parameters over a source: it evaluates the source, so it starts a worker and loads what the worker protocol needs. When the command will go past step 4, the invoker starts its first local worker straight after step 1, so the worker's start-up overlaps steps 2–5.
+Steps 1–4 hash no files, evaluate no sources, start no processes, don't import `pickle`, `subprocess`, `threading` or `pytest`, and don't open the cache, apart from the commands whose job is to read it (`--what`, `--log`, `--cache`). The one other exception is `--where` for a task that sweeps one of its own parameters over a source: it evaluates the source, so it starts a worker and loads what the worker protocol needs. When the command will go past step 4, the invoker starts its first local worker straight after step 1, so the worker's start-up overlaps steps 2–5.
 
 # 2. Loading Zestfiles
 ## Finding them
@@ -125,9 +137,9 @@ Starting from the requested tasks, expansion follows links and creates runs:
 
 # 5. Deciding what happens to a run
 ## One decision function
-A single function in the core decides what happens to a run, from facts about it. `--plan` and `--why` call it before anything runs, when some facts are still unknown. The scheduler calls it again for each run just before the run would start, when the facts are complete. Because both use the same function, `--plan` shows what execution does, and says where it can't know yet.
+A single function in the core, `action_for`, decides what happens to a run before it starts, from facts about it. `--plan` and `--why` call it before anything runs, when some facts are still unknown. The scheduler calls it again for each run just before the run would start, when the facts are complete. Because both use the same function, `--plan` shows what execution does, and says where it can't know yet.
 
-| Outcome | When |
+| Action | When |
 |---|---|
 | evaluate | sources, every invocation |
 | up to date | the entry for this key exists, and the run's output locations hold it: by their manifests when planning; by every file's stat, and no extra files, when executing |
@@ -136,7 +148,7 @@ A single function in the core decides what happens to a run, from facts about it
 | wait | another invocation holds a claim on what the run would write (§6); `--plan` names it |
 | unknown | the key depends on a run that hasn't finished; `--plan` says which |
 
-Every run in the graph gets an outcome, including runs upstream of a cached result, so after an invocation every output location in its graph matches the current inputs. `@modifies` runs have their own outcomes (restore the *after* state, skip, complete a mixed state, run, or stop with an error), decided the same way from the recorded states (§6).
+Every run in the graph gets an action, including runs upstream of a cached result, so after an invocation every output location in its graph matches the current inputs. `@modifies` runs have their own actions (restore the *after* state, skip, complete a mixed state, run, or stop with an error), decided the same way from the recorded states (§6).
 
 ## Cache keys
 A cache key is a digest of a **named component map**:
@@ -294,17 +306,17 @@ The plugin registers through a `pytest11` entry point and imports nothing until 
 - **Outcomes:** a raising test is failed; a test whose dependency failed is an error naming the dependency, with the full report on the first such test only. Reports include the end of the log, the chain and the rerun command. A cached pass is passed and marked cached. `--zest-rerun` is `--rerun`.
 
 # 9. Room for a faster core
-Planning is reached through five interfaces, each taking and returning plain data (task specs, canonical value encodings, digests, paths). Three are in the core and two in `state`:
+Planning is reached through five interfaces, each taking and returning typed values (task specs, canonical value encodings, digests, paths). Three are in the core and two in `state`:
 
 | Interface | In | Out |
 |---|---|---|
 | expand | task specs, requested tasks, raw values | runs, edges, deferred fan-outs; callbacks for values only Python can compute |
 | check | runs with their write and read sets, resources | errors |
-| decide | a run, its key components, facts from the state | an outcome and its reason |
+| decide (`action_for`) | a run, its key components, facts from the state | an action and its reason |
 | hash (`state`) | paths, the file index | content digests, tree digests |
 | facts (`state`) | a batch of runs' keys and output locations | entry headers, manifests, claims and history records |
 
-Python-only work (executing Zestfiles, converting values, running tasks, walking return values) stays outside these interfaces. Any of them can be replaced by a compiled module with the same data in and out, which covers the per-run work that dominates `--plan`.
+Python-only work (executing Zestfiles, converting values, running tasks, walking return values) stays outside these interfaces. Any of them can be replaced by a compiled module with the same data in and out, which covers the per-run work that dominates `--plan`. The candidates are expand, check, hash and facts: the decision function is a few comparisons, and is behind an interface so that planning and execution share it (J18) and so that it can be tested without Zestfiles.
 
 # 10. Room for later features
 | Feature in [Future features](Future-features) | Where it goes |

@@ -57,15 +57,17 @@ Source layout under `src/zest/`. The six layers of §1 are subpackages, with dep
 | `zest/zestfiles/__init__.py` | frontend | Empty package. The import hook serves `zest.zestfiles.<relpath>` below it (§2). |
 | `surfaces/cli.py` | surfaces | `main()`: dispatches `__complete` before importing anything else, then parses and runs the invocation; maps errors to exit codes. |
 | `surfaces/args.py` | surfaces | Classifies tokens by shape (`--flag`, `key=value`, `prefix.key=value`, `path:task`, `task`, after `--`) and holds the flag table. Pure. |
-| `surfaces/console.py` | surfaces | The one writer: status line on a terminal, named tasks' output with prefixes, output held back for interactive runs, restored lines, warnings, failure chains and rerun commands. |
-| `surfaces/reports.py` | surfaces | Text for the task list, `--help`, `--plan`, `--why`, `--what` and `--cache`, from plain data. |
+| `surfaces/console.py` | surfaces | Everything Zest writes to the terminal during a run, from the scheduler's events: status line on a terminal, named tasks' output with prefixes, output held back for interactive runs, restored lines, warnings, failure chains and rerun commands. |
+| `surfaces/reports.py` | surfaces | Text for the task list, `--help`, `--plan`, `--why`, `--what` and `--cache`; failure chains, rerun commands and the list of runs that didn't run. |
 | `surfaces/completion.py` | surfaces | `__complete` candidates, and the bash, zsh and fish scripts that `--completions` prints. |
 | `surfaces/pytest_plugin.py` | surfaces | pytest hooks: collection of `@test` runs, marks, the replaced run loop, reports. |
-| `session/invocation.py` | session | One invocation, lifecycle steps 2–9: wires the layers, writes the usage record and file index at the end, evicts, starts the tidy-up when due. |
+| `session/invocation.py` | session | `Invocation`: the lifecycle of §1, one short method per step, each returning what the next needs. The open state and its cleanup (an `ExitStack`), the usage record and file index at the end, eviction, the tidy-up when due. |
+| `session/graphing.py` | session | Steps 5–7: expanding the requested tasks, evaluating sources on local workers, the checks; graph growth for the scheduler. |
+| `session/items.py` | session | Work items: each run's converted and pickled values, output locations and key. |
 | `session/fastpath.py` | session | The task list, `--help`, `--where`, `--what`, `--log` and `--cache`, answered after loading. |
-| `session/planning.py` | session | Gathers facts in batches from `state`, and calls `core.decide` for `--plan`, `--why` and the scheduler. |
+| `session/planning.py` | session | The planner: gathers facts in batches from `state`, calls `core.decide.action_for`, and gives `--plan`, `--why` and the scheduler an action for each run (run, up to date, restore). |
 | `session/pytest_session.py` | session | A session driven by the pytest plugin: selected items become requested runs, one session per project root. |
-| `exec/scheduler.py` | exec | The event loop of §7: ready queue, deciding just before a start, claims and restores on the I/O pool, placement, failures, deferred fan-outs, Ctrl-C. |
+| `exec/scheduler.py` | exec | The event loop of §7, driven through three interfaces (planner, graph growth, event sink): ready queue, deciding just before a start, claims and restores on the I/O pool, placement, failures, deferred fan-outs, Ctrl-C. |
 | `exec/resources.py` | exec | CPU budget, `@uses`, `local-resources`, executor capacities and `max_jobs`, pools per owning or including Zestfile, the "runs alone" rule. |
 | `exec/executors/base.py` | exec | The internal executor interface and its end events. |
 | `exec/executors/local.py` | exec | The pool of local workers, up to `cpus`; pipes; stopping workers and their process trees. |
@@ -73,7 +75,7 @@ Source layout under `src/zest/`. The six layers of §1 are subpackages, with dep
 | `exec/executors/python.py` | exec | Calls a user executor's `submit`, `submit_interactive`, `cancel` and `close` from one thread, and `wait` from a thread per job (J41). |
 | `exec/executors/interactive.py` | exec | Interactive runs: the executor's interactive command, or a fresh local `zest._job` with a pseudo-terminal. |
 | `exec/runtime.py` | exec | The job runtime, steps 1–5 of §7, shared by `_worker` and `_job`; heartbeats and claim checks while an item runs. |
-| `exec/protocol.py` | exec | Work items, result envelopes, the plain header, pipe framing, spec and result files under `.zest/runs/<invocation>/`. |
+| `exec/protocol.py` | exec | Work items, result envelopes (including the envelope of a result found in the cache), the plain header, pipe framing, spec and result files under `.zest/runs/<invocation>/`. |
 | `exec/capture.py` | exec | Points fds 1 and 2 into the run's log; marks `quiet` output; collects warnings; copies a pseudo-terminal into the log. |
 | `exec/sh.py` | exec | `sh` and its result; t-string rendering with quoting; the quote warning. |
 | `exec/follow.py` | exec | Follows live logs, local or on the shared filesystem, for the console and for waiting on a claim. |
@@ -95,11 +97,12 @@ Source layout under `src/zest/`. The six layers of §1 are subpackages, with dep
 | `core/ir.py` | core | Task specs, parameter slots, links, output declarations, runs, edges. |
 | `core/encoding.py` | core | Canonical encoding of raw typed values. |
 | `core/locations.py` | core | Output location hashes (12 hex), templates and `{hash}`, `output-dir`. |
+| `core/graph.py` | core | The graph of runs and edges, and walks over it: what a run waits for, which runs consume a result, the chains from a run to the requested runs that need it. |
 | `core/expand.py` | core | Expansion (§4): value flow, runs, edges, deferred fan-outs. |
 | `core/pathtrie.py` | core | Path trie for write sets and nesting. |
 | `core/check.py` | core | The checks before anything runs (§4). |
 | `core/keys.py` | core | Named component maps, key digests, component diffs for `--why`. |
-| `core/decide.py` | core | The decision function, including `@modifies` outcomes (§5). |
+| `core/decide.py` | core | `action_for`: what happens to a run before it starts, including the `@modifies` actions (§5). |
 | `state/layout.py` | state | Paths under `.zest/`; creating it with `.gitignore` and `CACHEDIR.TAG`; digests of task paths. |
 | `state/atomic.py` | state | Write-and-rename, exclusive create, hard-link and directory-rename publishing, moves to `trash/`. |
 | `state/fsprobe.py` | state | The probe of atomic, non-replacing operations when `.zest/` is created (J27). |
@@ -139,7 +142,7 @@ tests/
 Unit tests of `core` pass plain data and need no files or processes. Unit tests of `state` work in `tmp_path`.
 
 ## Key interfaces
-Every later piece of code passes these around. The sketches show fields only. The classes themselves must be plain classes with `__slots__`, or `typing.NamedTuple`s, rather than dataclasses, wherever the fast path can reach them: on Python 3.14, `dataclasses` imports `inspect` and `ast`.
+Every later piece of code passes these around. The sketches show fields only. The classes themselves are `typing.NamedTuple`s, or plain classes with `__slots__` where they need behaviour, and the fixed sets of values are enums (see Code conventions). Dataclasses aren't used where the fast path can reach them (J45).
 
 ### Task spec (the IR)
 ```python
@@ -217,12 +220,14 @@ def diff(old: ComponentMap, new: ComponentMap) -> list[Change]   # for --why
 
 ### The decision function's facts and outcomes
 ```python
-class Outcome(Enum):
+class Action(StrEnum):                 # what happens to a run before it starts
     EVALUATE; UP_TO_DATE; RESTORE; RUN; WAIT; UNKNOWN
     RESTORE_AFTER; SKIP; COMPLETE; STOP          # @modifies only (§6)
 
-class Facts:
-    phase: Phase                       # PLAN or EXECUTE
+class Reason(StrEnum):                 # why: SOURCE, INTERACTIVE, RERUN, ALWAYS, NOT_CACHED, PENDING, NO_ENTRY, ...
+    ...
+
+class RunFacts(NamedTuple):
     kind: Kind; flags: Flags
     rerun: bool; force: bool
     downstream_of_interactive: bool
@@ -238,9 +243,10 @@ class Facts:
     modifies: ModifiesState | None     # current file states against the records
     last: ComponentMap | None          # last run of this assignment, for the reason
 
-class Decision:
-    outcome: Outcome
-    reason: Reason                     # a code and plain data, e.g. ("changed", "content:srcs", "rtl/alu.sv")
+class Decision(NamedTuple):
+    action: Action
+    reason: Reason
+    detail: tuple[str, ...]            # the pending run's id, or the changed component and path for --why
 ```
 
 ### The five interfaces (§9)
@@ -253,7 +259,7 @@ class Expander:
 
 def check(graph: Graph, specs: Mapping[TaskId, TaskSpec]) -> list[CheckError]: ...
 
-def decide(facts: Facts) -> Decision: ...
+def action_for(facts: RunFacts) -> Decision: ...
 
 class Hash(Protocol):                                                     # state
     def files(self, paths: Sequence[str]) -> list[FileDigest]: ...
@@ -312,7 +318,7 @@ A spec file holds a header and a list of work items, so a job can take several (
 | Task spec | frontend to core, in one process | an `IR_VERSION` constant that a compiled core would check (§9); never stored |
 | Canonical encoding | stored inside keys and location hashes | the key format version: changing the encoding changes every key |
 | Key component map | stored in entries and history | the key format version, itself a component (§5) |
-| Facts, outcomes, the five interfaces | one process | not versioned; `IR_VERSION` covers their data |
+| Facts, actions, the five interfaces | one process | not versioned; `IR_VERSION` covers their data |
 | Work item, result envelope, spec files | processes and machines | the plain header: protocol and package versions (§7) |
 | Internal executor interface | one process | not versioned; the public Python executor protocol is the guide's |
 | Records under `.zest/` | invocations of different Zest versions on one cache | a format version in each header; a record of another version counts as missing |
@@ -321,7 +327,7 @@ A spec file holds a header and a list of work items, so a job can take several (
 ### The fast-path import test (J45)
 - `tests/fastpath/test_imports.py` runs the installed `zest` with `PYTHONPROFILEIMPORTTIME=1` and reads the imported modules from stderr. It runs each command twice and checks the second, so the Zestfiles' bytecode is cached.
 - Commands: `zest`, `zest --list --all`, `zest synth --help`, `zest synth --where`, `zest __complete synth w` and `zest __complete ''`.
-- Never imported by these: `pickle`, `_pickle`, `subprocess`, `ast`, `threading`, `pytest`, `_pytest`, `inspect`, `dataclasses`, `annotationlib`, `concurrent.futures`, `multiprocessing`, `zest.exec.*`, and `zest.state.*`.
+- Never imported by these: `pickle`, `_pickle`, `subprocess`, `threading`, `pytest`, `_pytest`, `inspect`, `dataclasses`, `concurrent.futures`, `multiprocessing`, `zest.exec.*`, and `zest.state.*`.
 - `--what`, `--log` and `--cache` have their own list: they may import the `state` modules that read records, but not `pickle`. Entry headers, manifests and history records are therefore in a plain format; only return values are pickled.
 - The test project imports only `zest` and the standard library. A second project uses `@pytest.mark` and is expected to import pytest, which documents the cost (J46).
 - It also checks that these commands create no `.zest/runs/` directory and no cache entries.
@@ -333,7 +339,65 @@ A spec file holds a header and a list of work items, so a job can take several (
 - The adapter's operations: `clone_file`, `become_subreaper`, `start_in_group`, `stop_tree`, `wait_stopped`, `boot_id`, `pid_namespace`, `process_start_time`, `is_alive`, `open_pty`, `exclude_from_backup`.
 
 ### Errors and exit codes
-- Exit codes are those of §7 and J49: 0 on success; 1 when a task or source fails; 2 for a usage error; 130 after Ctrl-C. Lower layers raise typed errors carrying plain data (`UsageError`, `CheckError`, `RunFailed`), `surfaces/cli` maps each to one exit code, and a unit test checks that every error class has a code.
+- Exit codes are those of §7 and J49: 0 on success; 1 when a task or source fails; 2 for a usage error; 130 after Ctrl-C. Lower layers raise Zest's own exception classes (`UsageError`, `CheckError`, `RunFailed`), `surfaces/cli` maps each to one exit code, and a unit test checks that every error class has a code.
 - Errors go to stderr, starting with `error:`, the first line saying what is wrong and the next what to do: "did you mean" suggestions, `--force`, or a rerun command. Warnings start with `warning:` and don't change the exit status. Zest never reads the terminal to ask a question.
 - Failure chains follow the guide's example: `check_timing → synth (top=alu width=16) failed`, then `rerun with: zest synth top=alu width=16`.
 - `NO_COLOR` turns colour off and `COLUMNS` sets the width, as the harness expects.
+
+## Code conventions
+These hold for all code under `src/zest/`. The wording of docstrings and comments follows `CLAUDE.md` in the repository.
+
+### Imports
+- Imports are absolute (`from zest.state import manifests`) and at the top of the module.
+- The fast-path import test (J45) is the only reason to import inside a function. `surfaces/cli` imports `session.invocation` only for commands that go past lifecycle step 4, so `session.invocation`, `session.graphing`, `session.planning`, `session.items`, `exec` and `state` import everything at the top. A module the fast path reaches (`surfaces`, `frontend`, `core`, `session.fastpath`) imports a module the test forbids inside the one function that needs it, with a comment naming what it keeps off the fast path.
+
+### Types and values
+- Every function and method annotates its parameters and its return type, and ruff's `ANN` rules enforce it. `Any` is for values from a Zestfile only.
+- A record is a `typing.NamedTuple` with a docstring under each field that needs one. A class with behaviour is a plain class; one that the fast path reaches has `__slots__`.
+- A fixed set of values is an enum: `IntFlag` for flags, `StrEnum` or `IntEnum` for the rest. Where a value is hashed or written to `.zest/`, its bytes are what the key format or record format says, not the enum's `repr`.
+
+### State and guards
+- An object's attributes are set in its constructor and aren't None afterwards. Something that exists only after a step (the open `.zest/`, the executor, the graph) belongs to an object that step returns, and code that needs it takes that object as a parameter.
+- A condition is checked once. A function doesn't check again what its caller or a decision has already established, and doesn't handle a case that can't happen.
+- A function returns None for one documented reason ("no entry for this key"). One that can fail to give a result in several ways returns a type that names each, or raises.
+- An `except` names the failure it expects, as narrowly as the standard library allows, and a comment says why ignoring it is safe when that isn't obvious. A reader of a record under `.zest/` treats a missing file, bytes it can't parse and another format version as missing (§6, *Which are versioned*). A `KeyError` or `TypeError` from a record of the right format is a bug, and propagates.
+- `getattr` with a default is for objects from a Zestfile or the standard library whose type varies, not for Zest's own classes.
+- Cleanup that has to happen in order uses `contextlib.ExitStack`, with each step registered where its resource is acquired.
+
+### Names
+- `run_id` is a `RunId` and `run` is a `Run`; likewise `task_id` and `spec`. A parameter doesn't change meaning halfway through a function.
+- A name says what the value is for: `MAX_NOT_RUN_LISTED`, not `_NOT_RUN_SHOWN`.
+
+### Docstrings
+Docstrings are Google style, and ruff's `D` rules check them with `convention = "google"`.
+
+- Every module, class and function has one, private functions included. A function so short that its name and types say everything (a one-line property, a `__repr__`) may have a one-line docstring.
+- The first line says what a caller uses it for. A paragraph after it adds what the caller can't see from the signature: when it returns None, what it costs, what it assumes.
+- `Args:` lists every parameter, with what it means rather than its type. `Returns:` says what comes back, `Yields:` for a generator, and `Raises:` lists each exception a caller is expected to handle. `Attributes:` documents a class's public attributes; a `NamedTuple` documents its fields with a docstring under each instead.
+- References name a page and section that exist: "wiki Architecture §7, *Scheduler*", "J45".
+
+```python
+def entry_facts(spec: TaskSpec, key: bytes, locations: Sequence[str], check_files: bool) -> EntryFacts | None:
+    """Look up the cache entry for a run's key, and say whether its output locations hold that entry.
+
+    The decision function needs both to tell "up to date" from "restore" (wiki Architecture §5).
+
+    Args:
+        spec: The task the run belongs to.
+        key: The run's cache key.
+        locations: The run's output locations, as absolute paths.
+        check_files: Compare every file's stat with its location's manifest. Without it, a location
+            holds the entry when its manifest names the entry, which is what `--plan` uses.
+
+    Returns:
+        The entry's header and one state per location, in the order of `locations`; None when there is
+        no entry for this key, or the entry belongs to another task or other parameter values.
+    """
+```
+
+**What Zestfile authors use** (everything `zest/__init__.py` exports, and `sh`) has fuller docstrings, because editors show them to people writing Zestfiles. Each has the sections above plus:
+- an `Examples:` section with at least one short Zestfile snippet, written the way the guide writes them;
+- the rules a user can break, and the error they get when they do;
+- a link to the section of [Zestfiles.md](https://github.com/Jezza672/zest/blob/main/docs/Zestfiles.md) that describes it.
+
+The guide stays the reference; the docstring is what a reader needs without leaving the editor.

@@ -84,6 +84,17 @@ Each worker leads its own process group and, on Linux, is a child subreaper, so 
 - macOS has no subreaper, so there a process that detaches from the worker's process group can outlive a cancelled run.
 - After a task *returns*, processes it deliberately left running are its own business, as with any build tool; Zest doesn't stop them, because an interactive task may start a viewer in the background on purpose.
 
+## J50. The session is a sequence of steps, and the scheduler gets three narrow interfaces
+§1 *Inside the session*.
+
+**Why:**
+- Each layer is read by driving the one below it. A reader following `--plan` should read the planner and the decision function, not the scheduler's hooks or the console's failure text.
+- An object made by a step exists from then on. When the open `.zest/`, the executor and the graph are attributes that start as None, every method has to check which steps have run, and each check needs an answer for a case that can't happen.
+- The scheduler needs three different things from the session (what to do with a run, how the graph grows, where events go), and they change for different reasons. One hooks object holding all three ties cache lookups, graph checks and terminal text together.
+- Envelopes belong to `exec.protocol`, graph walks to the core, and text for the user to `surfaces`. Each sits where its data is defined, so a change to one doesn't reach into the session.
+
+**Rejected:** one `Invocation` object whose attributes are filled in as steps run. It is shorter to start with, but the order of the steps is then known only to its caller, and every method guards against steps that haven't run.
+
 # 2. Loading
 ## J8. Ownership is the nearest module-level frame when an object is created
 Decisions page: sources and tasks belong to the Zestfile that creates them, including objects that a plugin's function creates (`rtl = sv_sources(top="soc")`), but not imported ones.
@@ -121,12 +132,15 @@ When the Zestfiles a command loads don't include the project root's Zestfile, an
 
 **Cost:** one more Zestfile top level, from cached bytecode, for commands that need settings. Completion needs none, so it doesn't pay it.
 
-## J12. Plain data behind five interfaces
+## J12. Typed values behind five interfaces
 §9: expand, check and decide in the core; hash and facts in `state`.
 
-**Why:** Requirements page requires that graph building, planning and hashing can move to something faster "without major changes to the code around them". The line is drawn where Python objects stop being needed. Everything that executes or inspects Zestfile code stays in Python; everything that is arithmetic on graphs, digests and paths gets plain data. Hashing is file I/O over the file index, so it belongs in `state`. So does gathering the per-run facts that dominate `--plan` (entry headers, manifests, claims, history); the facts interface takes them in batches so that a compiled version can do them in parallel. The boundary also makes the core testable without Zestfiles.
+**Why:** Requirements page requires that graph building, planning and hashing can move to something faster "without major changes to the code around them". The line is drawn where Python objects stop being needed. Everything that executes or inspects Zestfile code stays in Python; everything that is arithmetic on graphs, digests and paths takes immutable typed values: strings, bytes, numbers, enums, and named tuples of these. A compiled module can take the same values through bindings, so types and enums cost the boundary nothing, and they let a type checker follow the data across it. Hashing is file I/O over the file index, so it belongs in `state`. So does gathering the per-run facts that dominate `--plan` (entry headers, manifests, claims, history); the facts interface takes them in batches so that a compiled version can do them in parallel. The boundary also makes the core testable without Zestfiles.
+
+The decision function is behind the boundary for testing and for J18, not for speed: it is a few comparisons, and calling a compiled version once per run would cost more than it saves.
 
 **Rejected:**
+- Untyped tuples and module-level constants for the values that cross the boundary: they are no easier to port than named tuples and enums, and nothing checks how they are used.
 - A core that holds Python objects, such as the decorated functions: it couldn't move without dragging Python with it.
 - Hashing inside the core: hashing needs the file index, which is part of `state`, and the core and `state` are independent.
 
@@ -486,6 +500,8 @@ Workers and jobs don't have this problem, because the invoker passes them its ow
 **Why:** the fast paths depend on not importing heavy modules, and an innocent import in the wrong place would quietly break the completion target. A project test that runs fast-path commands and inspects which modules were loaded makes that visible in review. pytest is on its list (J46).
 
 The one allowance is `--where` for a task that sweeps over a source, which evaluates the source and so starts a worker.
+
+**Allowed on the fast path:** `typing.NamedTuple`, which imports `annotationlib` and `ast` when a class is created, about 3 ms on Python 3.14 against a 100 ms completion target. Typed fields with a docstring each are worth that. `dataclasses` stays off it: it imports `inspect`, `dis` and `tokenize`, about 12 ms.
 
 ## J46. Test marks come from `zest.mark`
 `from zest import mark` and `@mark.nightly` record a mark on a task. The pytest plugin turns recorded marks into real pytest marks, so `pytest -m nightly` works as before. `@pytest.mark.nightly` on a task still works.
